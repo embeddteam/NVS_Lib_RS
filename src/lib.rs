@@ -221,6 +221,21 @@ impl<'a, F: Flash> Nvs<'a, F> {
             }
             return Err(Error::Corrupt);
         }
+        if state == cfg.valid {
+            let v = self.value_offset();
+            let valid_extent = match self.buf[v - 1] {
+                1..=11 => n == 1,
+                ARRAY => {
+                    let len = number(&self.buf[v..v + 2]) as usize;
+                    // Older writers reserved an extra block for exact multiples, including zero.
+                    n == 1 + len.div_ceil(cell) || n == 2 + len / cell
+                }
+                _ => false,
+            };
+            if !valid_extent {
+                return Err(Error::Corrupt);
+            }
+        }
         Ok(Slot::Record(Record {
             offset,
             size: n * cell,
@@ -407,7 +422,10 @@ impl<'a, F: Flash> Nvs<'a, F> {
     }
     pub fn remove<'k>(&mut self, key: impl Into<Key<'k>>) -> Result<bool, Error<F::Error>> {
         let key = key.into();
-        self.validate_key(key)?;
+        // Validate the whole page before releasing the first matching record.
+        if self.find(key)?.is_none() {
+            return Ok(false);
+        }
         self.release_matches(key, self.pages[self.active].size)
     }
     fn activate(&mut self, next: usize) -> Result<(), Error<F::Error>> {

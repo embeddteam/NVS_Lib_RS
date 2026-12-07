@@ -165,6 +165,44 @@ fn rejects_bad_geometry_and_malformed_records() {
 }
 
 #[test]
+fn committed_records_require_a_size_matching_their_type() {
+    let mut flash = Nor::new();
+    let buf = &mut [0; 32];
+    let mut nvs = flash.mount(buf);
+    nvs.set("keep", true).unwrap();
+    nvs.set("v", 7u16).unwrap();
+    // Default C++ format: 16-byte page header, 32-byte cell, 4-byte tag, 14-byte key.
+    let second = 16 + 32;
+    let count = second + 4 + 14;
+    let tag = count + 1;
+    let value = tag + 1;
+    let pristine = flash.clone();
+    for (blocks, ty, len) in [(2, 7, 7u16), (1, 99, 0), (2, 12, 33), (3, 12, 1)] {
+        let mut damaged = pristine.clone();
+        damaged.data[0][count] = blocks;
+        damaged.data[0][tag] = ty;
+        damaged.data[0][value..value + 2].copy_from_slice(&len.to_le_bytes());
+        let before = damaged.data;
+        let mut nvs = damaged.mount(buf);
+        assert_eq!(nvs.available_bytes(), Err(Error::Corrupt));
+        assert_eq!(nvs.get::<bool>("keep"), Err(Error::Corrupt));
+        assert_eq!(nvs.set("new", 3u8), Err(Error::Corrupt));
+        assert_eq!(nvs.remove("keep"), Err(Error::Corrupt));
+        assert_eq!(damaged.data, before);
+    }
+    for len in [0, 32] {
+        let mut legacy = pristine.clone();
+        legacy.data[0][count] = 2 + len / 32;
+        legacy.data[0][tag] = 12;
+        legacy.data[0][value..value + 2].copy_from_slice(&u16::from(len).to_le_bytes());
+        assert_eq!(
+            legacy.mount(buf).get_bytes("v", &mut [0; 32]),
+            Ok(Some(usize::from(len)))
+        );
+    }
+}
+
+#[test]
 fn interrupted_append_and_compaction_preserve_committed_data() {
     for rotate in [false, true] {
         let mut initial = Nor::new();
